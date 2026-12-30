@@ -418,7 +418,8 @@ async function begin(at: Stage): Promise<void> {
 		await at.browser.enter();
 	}
 
-	await at.reads("Posts sorted by date.", "[data-to-park]");
+	// Setup shows the proposed session name without asking its model for a note.
+	await at.reads("Feed order", "[data-to-park]");
 	await at.type('[aria-label="Your words for Checkout redesign"]', "Tell Rui when it is live.");
 }
 

@@ -12,14 +12,16 @@ import {
 	epochPlus,
 	eq,
 	type FacetHost,
+	gte,
 	invalid,
+	isNull,
 	type JsonValue,
 	json,
-	lt,
 	method,
 	nul,
 	obj,
 	opt,
+	or,
 	PersonId,
 	type PiRoamPrincipal,
 	queries,
@@ -60,7 +62,7 @@ const DeskStore = adhdPlugin.local("desk-store", {
 	params: {},
 	members: {
 		rows: queries(obj({ id: str(), ...From, ...State, drawer: Drawer, parts: arr(SendPart), steps: arr(Step) }), {
-			of: obj({ person: PersonId }),
+			of: obj({ person: PersonId, since: EpochMs }),
 		}),
 		keep: method(obj({ ...Key, ...From, drawer: Drawer, parts: arr(SendPart) })),
 		move: method(obj({ ...Key, drawer: Drawer, day: opt(str()) })),
@@ -77,7 +79,9 @@ type KeptPart = string | (Exclude<SendPart, string> & { readonly subject: JsonVa
 export function serveDesks(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(DeskStore, (_params, self) => {
 		const rows = self.table(Rows);
-		const of = ({ person }: { person: PersonId }) => query(Rows).where((row) => eq(row.person, person));
+		// Archived completions must not crowd open items out of the bounded live list.
+		const of = ({ person, since }: { person: PersonId; since: EpochMs }) =>
+			query(Rows).where((row) => and(eq(row.person, person), or(isNull(row.doneAt), gte(row.doneAt, since))));
 
 		const write = async (change: (tx: Tx) => void, ctx: Context): Promise<null> =>
 			self.tx(async (tx) => {
@@ -100,9 +104,11 @@ export function serveDesks(host: FacetHost<PiRoamPrincipal>): void {
 						return null;
 					}
 
-					const { items } = await tx.page(rows, of({ person }), SHOWN_MAX);
+					// Only open items count toward the desk limit, regardless of archived history.
+					const open = query(Rows).where((row) => and(eq(row.person, person), isNull(row.doneAt)));
+					const { items } = await tx.page(rows, open, OPEN_MAX);
 
-					if (items.filter(({ doneAt }) => doneAt === undefined).length >= OPEN_MAX) {
+					if (items.length >= OPEN_MAX) {
 						throw invalid("args", `a desk holds at most ${String(OPEN_MAX)} things`);
 					}
 
@@ -136,9 +142,8 @@ export function serveDesks(host: FacetHost<PiRoamPrincipal>): void {
 				}, ctx),
 			finish: async ({ person, id, done }, ctx) =>
 				write((tx) => {
-					const at = epochNow();
-					tx.update(rows, { person, id }, { now: false, doneAt: done ? at : undefined });
-					tx.deleteWhere(rows, (row) => and(eq(row.person, person), lt(row.doneAt, weekBefore(at))));
+					// Completing one item never deletes other items; the weekly window is only a view.
+					tx.update(rows, { person, id }, { now: false, doneAt: done ? epochNow() : undefined });
 				}, ctx),
 			plan: async ({ person, id, steps }, ctx) =>
 				write((tx) => {
@@ -155,9 +160,10 @@ export function serveDesks(host: FacetHost<PiRoamPrincipal>): void {
 		Desk,
 		(_params, _principal, { person }, self) => {
 			const store = self.get(DeskStore, {});
+			const shown = self.liveQuery(store.rows.of, { person, since: weekBefore(epochNow()) }, { first: SHOWN_MAX });
 
 			return {
-				kept: self.derive([self.liveQuery(store.rows.of, { person }, { first: SHOWN_MAX })], ([{ rows }]) =>
+				kept: self.derive([shown], ([{ rows }]) =>
 					rows
 						.filter(({ doneAt }) => doneAt === undefined || doneAt >= weekBefore(epochNow()))
 						.sort((a, b) => a.keptAt - b.keptAt)

@@ -10,7 +10,7 @@ import {
 	useRequest,
 } from "@earendil-works/pi-roam/v1/web";
 import type { ModalRouteProps } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { messages } from "../messages.ts";
 import styles from "./focus.module.css";
 import { idOfRow, rankOf, useAsked, useFocus, useParking, useSessions } from "./focus-here.ts";
@@ -33,6 +33,7 @@ export function PickUpPage({ close }: ModalRouteProps): ReactNode {
 	const acting = useAction();
 	const { parked = [], send } = parking ?? {};
 
+	// The bounded Inbox only ranks notes. A request disappearing from it is not permission to discard a note.
 	const line = parked
 		.filter(({ session }) => !skipped.includes(session))
 		.map((note) => {
@@ -45,25 +46,6 @@ export function PickUpPage({ close }: ModalRouteProps): ReactNode {
 		.sort((a, b) => a.rank - b.rank || a.since - b.since);
 
 	const [first, ...then] = line;
-	const asking = useRef<SessionId>(undefined);
-
-	const answered = useEffectEvent((session: SessionId) => {
-		if (here === undefined) {
-			void acting.run(async (context) => send?.take({ sessions: [session] }, context));
-		} else {
-			close();
-		}
-	});
-
-	// An answered request leaves the Inbox at once, and its session is then no longer the first.
-	useEffect(() => {
-		const before = asking.current;
-		asking.current = first?.asks === undefined ? undefined : first.session;
-
-		if (before !== undefined && !requests.some(({ workspace }) => workspace === before)) {
-			answered(before);
-		}
-	}, [first, requests]);
 
 	if (parking === undefined || rows === undefined) {
 		return null;

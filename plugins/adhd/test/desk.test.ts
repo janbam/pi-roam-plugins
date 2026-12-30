@@ -59,6 +59,25 @@ it("has one now, which finishing clears", async () => {
 	assert.deepEqual(await open(ana), ["cert", "deploy"]);
 });
 
+it("hides older completed things without deleting them when another thing is finished", async ({ mock }) => {
+	const today = Date.now();
+	mock.timers.enable({ apis: ["Date"], now: today });
+	await todo(ana, "old", "new");
+	await as(ana, async (desk, ctx) => desk.finish({ id: "old", done: true }, ctx));
+	assert.equal((await list(ana)).length, 2);
+
+	// A later completion must not erase the old item, even though it drops out of the weekly view.
+	mock.timers.setTime(today + 8 * 24 * 3_600_000);
+	await as(ana, async (desk, ctx) => desk.finish({ id: "new", done: true }, ctx));
+	assert.deepEqual(
+		(await list(ana)).map(({ id }) => id),
+		["new"],
+	);
+
+	await as(ana, async (desk, ctx) => desk.finish({ id: "old", done: false }, ctx));
+	assert.deepEqual(await open(ana), ["old"]);
+});
+
 it("keeps the steps of a todo", async () => {
 	const steps = [
 		{ id: "format", text: "Format the disk", done: true },

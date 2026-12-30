@@ -4,16 +4,24 @@ import { Button, Modal, SegmentedControl } from "@earendil-works/elanor-react";
 import {
 	type Context,
 	epochNow,
+	type RequestView,
 	type SelectionRow,
 	type SessionId,
 	uuidv7,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { CloseSmallIcon, ErrorLine, useAction, useLinks, useMessages } from "@earendil-works/pi-roam/v1/web";
+import {
+	type Action,
+	CloseSmallIcon,
+	ErrorLine,
+	useAction,
+	useLinks,
+	useMessages,
+} from "@earendil-works/pi-roam/v1/web";
 import { type ModalRouteProps, useOverlayCommandScope } from "@earendil-works/pi-roam/v1/web/kit";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Most, Pacing, type Step } from "../contract.ts";
+import { Most, Pacing, type Standing, type Step } from "../contract.ts";
 import { messages } from "../messages.ts";
 import { type DeskHere, useDesk } from "./desk-here.ts";
 import styles from "./focus.module.css";
@@ -28,7 +36,7 @@ import {
 	useParking,
 	useSessions,
 } from "./focus-here.ts";
-import { NoNote, useStands, Words } from "./focus-page.tsx";
+import { useStands, Words } from "./focus-page.tsx";
 import { givenStart } from "./focus-routes.ts";
 import { toDraft } from "./mailbox.ts";
 import { useNewSession } from "./new-session.ts";
@@ -38,7 +46,6 @@ import { textOf } from "./parts.ts";
 import { type PlaceHere, usePlaces } from "./places-here.ts";
 import { firstRound, Minutes, POMODORO } from "./pomodoro.tsx";
 import { useFrom, useSessionHere, useShown } from "./session-here.ts";
-import { useNoted, useWriteNotes } from "./standings.ts";
 import { NEW, type Pick, Where } from "./where-to-work.tsx";
 
 const MINUTE_MS = 60_000;
@@ -52,11 +59,13 @@ export function BeginPage({ close }: ModalRouteProps): ReactNode {
 	const parking = useParking();
 	const rows = useSessions();
 	const places = usePlaces();
+	const starting = useAction();
 
 	return (
 		<Modal.Root
 			onOpenChange={(open) => {
-				if (!open) {
+				// Once Start is sent, don't dismiss the form or lose its drafts while writes are pending.
+				if (!open && !starting.pending) {
 					close();
 				}
 			}}
@@ -67,7 +76,14 @@ export function BeginPage({ close }: ModalRouteProps): ReactNode {
 				<Modal.Viewport>
 					<Modal.Popup aria-label={t("focus")} className={styles["begin"]} data-begin="" ref={ref}>
 						{desk === undefined || parking === undefined || rows === undefined || places === undefined ? null : (
-							<Begin close={close} desk={desk} parking={parking} places={places} rows={rows} />
+							<Begin
+								close={close}
+								desk={desk}
+								parking={parking}
+								places={places}
+								rows={rows}
+								starting={starting}
+							/>
 						)}
 					</Modal.Popup>
 				</Modal.Viewport>
@@ -76,14 +92,16 @@ export function BeginPage({ close }: ModalRouteProps): ReactNode {
 	);
 }
 
+/** A local parking preview until Start establishes the focus. */
 function Begin(props: {
 	readonly close: () => void;
 	readonly desk: DeskHere;
 	readonly parking: ParkingHere;
 	readonly places: readonly PlaceHere[];
 	readonly rows: readonly SelectionRow[];
+	readonly starting: Action;
 }): ReactNode {
-	const { close, desk, parking, places, rows } = props;
+	const { close, desk, parking, places, rows, starting } = props;
 	const { t } = useMessages(messages);
 	const [given] = useState(givenStart);
 	const [, setFocus] = useFocus();
@@ -91,9 +109,8 @@ function Begin(props: {
 	const here = useSessionHere();
 	const shown = useShown();
 	const links = useLinks();
-	const starting = useAction();
-	const known = useNoted();
 	const requests = useAsked();
+	const [hasStarted, setHasStarted] = useState(false);
 	const { now } = desk;
 	const wanted = useRef<HTMLTextAreaElement>(null);
 
@@ -127,15 +144,15 @@ function Begin(props: {
 	const isNow = now !== undefined && goal === textOf(now.parts).trim();
 	const steps = written ?? (isNow ? now.steps : []);
 
+	// Proposals use only session status and existing notes; KeepNotes sees new sessions only after Start parks them.
+	const suggested = toPark(rows, sessions, requests).filter((row) => !left.includes(idOfRow(row)));
 	const parked = [
-		...toPark(rows, sessions, requests).filter((row) => !left.includes(idOfRow(row))),
-		...rows.filter((row) => added.includes(idOfRow(row)) && !sessions.includes(idOfRow(row))),
+		...suggested,
+		...rows.filter(
+			(row) => added.includes(idOfRow(row)) && !sessions.includes(idOfRow(row)) && !suggested.includes(row),
+		),
 	];
-
 	const others = leftOut(rows, sessions, parked);
-	useWriteNotes(parked);
-
-	const wordsOf = (of: SessionId) => words.get(of) ?? parking.parked.find((each) => each.session === of)?.words ?? "";
 
 	const sessionIn = async (at: WorkspaceId, context: Context) => {
 		if (made.current?.place !== at) {
@@ -158,30 +175,16 @@ function Begin(props: {
 		}
 
 		await send.plan({ id, steps: [...steps] }, context);
-		await parking.send.take({ sessions: on }, context);
-
-		await parking.send.park({ sessions: parked.map((row) => ({ session: idOfRow(row), name: row.name })) }, context);
-
-		for (const row of parked) {
-			const parkedOne = idOfRow(row);
-			const own = words.get(parkedOne);
-
-			if (own === undefined) {
-				continue;
-			}
-
-			await parking.send.say({ session: parkedOne, words: own }, context);
-		}
-
 		const since = epochNow();
 
 		if (minutes === POMODORO) {
 			await setPacing(firstRound(since, work, rest), context);
 		}
 
-		// The rounds have an end each, the focus around them has none.
+		// Establish the focus before publishing parking; even another tab can start notes as soon as rows are visible.
 		const until = minutes <= 0 ? null : since + minutes * MINUTE_MS;
 		await setFocus({ todo: id, sessions: on, since, until }, context);
+		setHasStarted(true);
 
 		if (fresh !== undefined) {
 			toDraft.give(fresh, goal);
@@ -190,28 +193,56 @@ function Begin(props: {
 		return on;
 	};
 
+	/** Saves the proposed parking without taking back any old notes on a refusal. */
+	const saveParking = async (on: readonly SessionId[], context: Context): Promise<void> => {
+		await parking.send.park({ sessions: parked.map((row) => ({ session: idOfRow(row), name: row.name })) }, context);
+
+		for (const row of parked) {
+			const session = idOfRow(row);
+			const own = words.get(session);
+
+			if (own !== undefined) {
+				await parking.send.say({ session, words: own }, context);
+			}
+		}
+
+		// Taking a session back deletes its note. Do that only after focus and the replacement parking have succeeded.
+		await parking.send.take({ sessions: [...on] }, context);
+	};
+
+	// Freeze the submitted form while it saves so an edit made mid-write cannot be lost when it closes.
 	return (
 		<form
+			aria-busy={starting.pending}
+			inert={starting.pending}
 			onSubmit={(event) => {
 				event.preventDefault();
 
-				if (goal === "") {
+				if (starting.pending || goal === "" || picks.length === 0 || (picks.includes(NEW) && place === undefined)) {
 					return;
 				}
 
-				void starting.run(start).then((done) => {
-					if (done.kind !== "done") {
-						return;
-					}
+				void starting
+					.run(async (context) => {
+						setHasStarted(false);
+						const on = await start(context);
+						await saveParking(on, context);
 
-					close();
+						return on;
+					})
+					.then((done) => {
+						if (done.kind !== "done") {
+							return;
+						}
 
-					const [first] = done.value;
+						close();
 
-					if (first !== undefined && !done.value.some((each) => each === here?.session)) {
-						links.open({ kind: "workspace", workspace: first });
-					}
-				});
+						const [first] = done.value;
+
+						if (first !== undefined && !done.value.some((each) => each === here?.session)) {
+							links.open({ kind: "workspace", workspace: first });
+						}
+					});
 			}}
 		>
 			<div className={styles["want"]}>
@@ -271,7 +302,13 @@ function Begin(props: {
 						<Minutes line={t("longBreak")} onRest={setRest} onWork={setWork} rest={rest} work={work} />
 					) : null}
 				</div>
-				<ErrorLine text={starting.error} />
+				<ErrorLine
+					text={
+						hasStarted && starting.error !== undefined
+							? `${t("startedParkingFailed")} ${starting.error}`
+							: starting.error
+					}
+				/>
 				<div className={styles["beginActs"]}>
 					<Button
 						data-begin-start=""
@@ -282,7 +319,7 @@ function Begin(props: {
 					>
 						{t("start")}
 					</Button>
-					<Button hierarchy="tertiary" onClick={close}>
+					<Button disabled={starting.pending} hierarchy="tertiary" onClick={close} type="button">
 						{t("cancel")}
 					</Button>
 				</div>
@@ -293,10 +330,11 @@ function Begin(props: {
 				<ul>
 					{parked.map((row) => {
 						const each = idOfRow(row);
+						const saved = parking.parked.find(({ session }) => session === each);
 
 						return (
 							<ToPark
-								isWriting={!known.has(each)}
+								asks={requests.find(({ workspace }) => workspace === row.row)}
 								key={each}
 								onLeave={() => {
 									setLeft([...left, each]);
@@ -306,7 +344,8 @@ function Begin(props: {
 									setWords(new Map(words).set(each, own));
 								}}
 								row={row}
-								words={wordsOf(each)}
+								standing={saved?.standing ?? null}
+								words={words.get(each) ?? saved?.words ?? ""}
 							/>
 						);
 					})}
@@ -327,30 +366,27 @@ function Begin(props: {
 	);
 }
 
+/** Shows a proposed parked note without asking a model to write it. */
 function ToPark(props: {
 	readonly row: SelectionRow;
-	readonly isWriting: boolean;
+	readonly asks: RequestView | undefined;
+	readonly standing: Standing | null;
 	readonly words: string;
 	readonly onWords: (words: string) => void;
 	readonly onLeave: () => void;
 }): ReactNode {
-	const { row, isWriting, words, onWords, onLeave } = props;
+	const { row, asks, standing, words, onWords, onLeave } = props;
 	const { t } = useMessages(messages);
-	const session = idOfRow(row);
-	const noted = useNoted().get(session);
-	const standing = noted?.standing;
-	const asks = useAsked().find(({ workspace }) => workspace === row.row);
 	const stands = useStands();
 
 	return (
-		<li data-to-park={isWriting ? "writing" : ""}>
+		<li data-to-park="">
 			<b>{row.name}</b>
 			<button aria-label={t("leaveOut", row.name)} className={styles["drop"]} onClick={onLeave} type="button">
 				<CloseSmallIcon />
 			</button>
 			{standing ? <span>{standing.wanted}</span> : null}
-			<small>{standing?.stands ?? (isWriting ? t("writingStanding") : stands(row, asks))}</small>
-			{noted?.standing === null ? <NoNote noted={noted} session={session} /> : null}
+			<small>{standing?.stands ?? stands(row, asks)}</small>
 			<Words name={row.name} onWords={onWords} words={words} />
 		</li>
 	);

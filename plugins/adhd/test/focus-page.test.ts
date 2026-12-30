@@ -7,6 +7,7 @@ import { afterEach, beforeEach, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
 	BACKGROUND_CONTEXT as context,
+	epochNow,
 	Question,
 	type SessionId,
 	sessionOf,
@@ -16,8 +17,8 @@ import {
 import { MyPreferences } from "@earendil-works/pi-roam/v1/preferences";
 import { makeWorkspace, raiseAsServer, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { BROWSER_SKIP, callAnswer, DESKTOP, PHONE, SHOTS } from "@earendil-works/pi-roam/v1/testing";
-import { Desk, type Focus, Focusing, Pacing, Parking, type Pomodoro } from "../contract.ts";
+import { BROWSER_SKIP, callAnswer, DESKTOP, ids, PHONE, SHOTS } from "@earendil-works/pi-roam/v1/testing";
+import { Desk, type Focus, Focusing, Helper, Pacing, Parking, type Pomodoro } from "../contract.ts";
 import { type Chatting, chatting, MAIN_BOX } from "./chatting.ts";
 
 const NOTE = "WANTED: Backups on the new disk.\nSTANDS: Last month is copied and compared.";
@@ -40,7 +41,7 @@ it("parks the others with a note, and picks them up one at a time", { skip: BROW
 	await emptySession("Nothing said");
 
 	await begin(GOAL, "Move them to Postgres", "Get the tests to pass");
-	await reads("[data-to-park]", "Backups on the new disk.");
+	await reads("[data-to-park]", "Backup job");
 	await browser.type('[aria-label="Your words for Backup job"]', "Tell Rui.");
 	await browser.screenshot(join(SHOTS, "focus-begin.png"));
 	await browser.click("[data-begin-start]");
@@ -69,6 +70,14 @@ it("parks the others with a note, and picks them up one at a time", { skip: BROW
 	await browser.screenshot(join(SHOTS, "focus-pick-up.png"));
 	await press("Yes", "[data-pick-up]", "label");
 	await press("Submit", "[data-pick-up]");
+	await browser.wait(`!document.querySelector("[data-pick-up]")?.innerText.includes("Delete the old copy?")`);
+	await reads("[data-focus-page=pick-up]", "2 sessions wait");
+	await reads("[data-parked-note]", "Backup job");
+	assert.equal(
+		await browser.evaluate(`document.querySelector("[data-parked-note] [data-own-words]").value`),
+		"Tell Rui.",
+	);
+	await press("Remove note", "[data-pick-up]");
 	await reads("[data-focus-page=pick-up]", "1 session waits.");
 	await reads("[data-parked-note]", "Feed order");
 	await press("Open it", "[data-pick-up]");
@@ -82,11 +91,114 @@ it("parks the others with a note, and picks them up one at a time", { skip: BROW
 	assert.deepEqual(server.errors, []);
 });
 
+it("asks no session for a note on preview or Cancel, only after Start", { skip: BROWSER_SKIP }, async () => {
+	const { browser } = await at(DESKTOP);
+	await sessionCalled("Backup job");
+	const holds = await watchHelperHolds();
+	await begin(GOAL);
+	await reads("[data-to-park]", "Backup job");
+	await browser.settled("[data-begin]");
+	assert.equal(await holds(), 0);
+	await press("Cancel", "[data-begin]");
+	await browser.wait(`document.querySelector("[data-begin]") === null`);
+	assert.equal(await holds(), 0);
+	assert.deepEqual(await parkedNotes(), []);
+
+	await begin(GOAL);
+	await browser.click("[data-begin-start]");
+	await reads("[data-focus-stack]", "1 session parked");
+	await browser.click("[data-focus-stack]");
+	await reads("[data-parked-note]", "Last month is copied and compared.");
+	assert.ok((await holds()) > 0, "the wire probe sees a real request for a parked note");
+});
+
+it(
+	"does not ask for notes or publish parking when the focus preference is refused",
+	{ skip: BROWSER_SKIP },
+	async () => {
+		const { browser, server, as } = await at(DESKTOP);
+		await sessionCalled("Backup job");
+		await (await server.client(as, context)).root(async (ctx) => {
+			const { keep, focus } = await ctx.get(Desk, {});
+			const id = uuidv7();
+			await keep({ id, drawer: "todo", parts: [GOAL], from: null }, ctx);
+			await focus({ id }, ctx);
+		}, context);
+
+		await reads("[data-rail-now]", GOAL);
+		const holds = await watchHelperHolds();
+		await browser.click("[data-focus-row]");
+		await reads("[data-to-park]", "Backup job");
+		// Use the existing goal ID, then give only the focus preference an out-of-range timestamp.
+		await browser.evaluate(`{ globalThis.normalNow = Date.now; Date.now = () => -1; }`);
+
+		try {
+			await browser.click("[data-begin-start]");
+			await reads("[data-begin]", "Couldn't save your preference. Try again.");
+			assert.deepEqual(await parkedNotes(), []);
+			assert.equal(await holds(), 0);
+		} finally {
+			await browser.evaluate("Date.now = globalThis.normalNow");
+		}
+	},
+);
+
+it(
+	"reports refused parking after Start without requesting notes, and keeps saved words and drafts",
+	{ skip: BROWSER_SKIP },
+	async () => {
+		const { browser, server, as, session } = await at(DESKTOP);
+		const backup = await sessionCalled("Backup job");
+		await sessionCalled("Feed order");
+		const elsewhere = Array.from({ length: 48 }, (_, index) => {
+			const name = `parked-${String(index)}`;
+
+			return { session: sessionOf(ids.workspace(name)), name };
+		});
+		const existing = [{ session, name: "Login sessions" }, ...elsewhere];
+
+		await (await server.client(as, context)).root(async (ctx) => {
+			const { park, say: words, tell } = await ctx.get(Parking, {});
+
+			for (let index = 0; index < existing.length; index += 20) {
+				await park({ sessions: existing.slice(index, index + 20) }, ctx);
+			}
+
+			await words({ session, words: "Original handwritten note" }, ctx);
+			await tell({ session, standing: { wanted: "Saved goal", stands: "Saved standing" }, upTo: epochNow() }, ctx);
+		}, context);
+
+		await reads("[data-still-parked]", "49 sessions parked");
+		await reads("[data-parked-here]", "Saved standing");
+		const before = await parkedNotes();
+		const holds = await watchHelperHolds();
+		await begin(GOAL);
+		await reads("[data-to-park]", "Feed order");
+		const field = '[aria-label="Your words for Backup job"]';
+		await browser.type(field, "Keep this draft");
+		await browser.click("[data-begin-start]");
+		await reads("[data-begin]", "Focus started, but parking changes weren't finished.");
+		await reads("[data-begin]", "at most 50 sessions can be parked");
+		assert.deepEqual(await parkedNotes(), before);
+		assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(field)}).value`), "Keep this draft");
+		assert.equal(await holds(), 0);
+
+		await (await server.client(as, context)).root(async (ctx) => {
+			const { take } = await ctx.get(Parking, {});
+			await take({ sessions: elsewhere.slice(0, 1).map((each) => each.session) }, ctx);
+		}, context);
+		await browser.click("[data-begin-start]");
+		await browser.wait(`document.querySelector("[data-begin]") === null`);
+		assert.equal((await parkedNotes()).find((note) => note.session === backup)?.words, "Keep this draft");
+	},
+);
+
 it("keeps the goal and the notes when it is stopped", { skip: BROWSER_SKIP }, async () => {
 	const { browser, server, goTo } = await at(DESKTOP);
 	const backups = await sessionCalled("Backup job");
 	await begin(GOAL);
 	await browser.click("[data-begin-start]");
+	await browser.wait(`document.querySelector("[data-begin]") === null`);
 	await press("Stop", "[data-focus-goal]");
 	await press("Not now", "[data-focus-page=pick-up]");
 	await reads("[data-rail-now]", GOAL);
@@ -395,6 +507,7 @@ it("removes all notes at once, skipped ones too", { skip: BROWSER_SKIP }, async 
 
 	await begin(GOAL);
 	await browser.click("[data-begin-start]");
+	await browser.wait(`document.querySelector("[data-begin]") === null`);
 	await press("Stop", "[data-focus-goal]");
 	await reads("[data-focus-page=pick-up]", "3 sessions wait");
 	await browser.wait(`document.activeElement?.textContent === "Not now"`);
@@ -458,14 +571,13 @@ it("says when a session doesn't answer, and tries again", { skip: BROWSER_SKIP }
 	const { browser } = page;
 	await sessionCalled("Backup job");
 	await begin(GOAL);
-	await reads("[data-to-park]", "Writing down where you were…");
-	await sleep(15_000);
-	await reads("[data-no-note]", "This session doesn't answer, so there is no note.");
-	await browser.screenshot(join(SHOTS, "focus-silent.png"));
-	await press("Try again", "[data-to-park]");
-	await reads("[data-to-park]", "Writing down where you were…");
 	await browser.click("[data-begin-start]");
 	await reads("[data-focus-stack]", "1 session parked");
+	await browser.click("[data-focus-stack]");
+	await reads("[data-no-note]", "This session doesn't answer, so there is no note.");
+	await browser.screenshot(join(SHOTS, "focus-silent.png"));
+	await press("Try again", "[data-parked-note]");
+	await browser.wait(`document.querySelector("[data-no-note]") === null`);
 });
 
 it("says when the model writes no note, and tries again", { skip: BROWSER_SKIP }, async () => {
@@ -473,7 +585,6 @@ it("says when the model writes no note, and tries again", { skip: BROWSER_SKIP }
 	const { browser, server } = page;
 	await sessionCalled("Backup job");
 	await begin(GOAL);
-	await reads("[data-no-note]", "Pi couldn't write a note here.");
 	await browser.click("[data-begin-start]");
 	await browser.click("[data-focus-stack]");
 	await reads("[data-parked-note]", "Pi couldn't write a note here.");
@@ -599,7 +710,35 @@ it("shows the goal above the chat on a phone", { skip: BROWSER_SKIP }, async () 
 	assert.deepEqual(server.errors, []);
 });
 
-/** A session whose model says NOTE, to its chat and to what the plugin asks it on the side. */
+/** Counts outgoing holds of the model-writing helper, even if it never answers. */
+async function watchHelperHolds(): Promise<() => Promise<number>> {
+	const { browser } = here();
+	await browser.evaluate(`{
+		const send = WebSocket.prototype.send;
+		const decoder = new TextDecoder();
+		globalThis.helperHolds = 0;
+		WebSocket.prototype.send = function (bytes) {
+			const wire = typeof bytes === "string" ? bytes : decoder.decode(bytes);
+			if (wire.includes(${JSON.stringify(Helper.name)})) globalThis.helperHolds++;
+			return send.call(this, bytes);
+		};
+	}`);
+
+	return async () => browser.evaluate<number>("globalThis.helperHolds");
+}
+
+/** Reads this person's stored notes, independent of the modal and its drafts. */
+async function parkedNotes() {
+	const { server, as } = here();
+
+	return (await server.client(as, context)).root(async (ctx) => {
+		const { parked } = await ctx.get(Parking, {});
+
+		return until(parked, () => true, ctx);
+	}, context);
+}
+
+/** Changes the round's deadline without waiting for it in real time. */
 async function ends(round: Partial<Pomodoro>): Promise<void> {
 	const { server, as } = here();
 

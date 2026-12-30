@@ -54,7 +54,7 @@ Desk**, and **Write anything** there sorts the same way.
 - **Remember** is for what has nothing to do in it.
 - **Waiting in sessions** counts the messages and notes you kept in each session and says what Pi does there.
 - **Start a session with it** starts in the place of the session it came from, or in Global.
-- What you finish stays under **Done this week** for seven days.
+- What you finish shows under **Done this week** for seven days. Older items are hidden, not deleted.
 
 ![A todo with small steps](images/steps.webp)
 
@@ -66,12 +66,11 @@ Desk**, and **Write anything** there sorts the same way.
 a place, which opens with your goal in the message box. The session on the page is ticked already. Add small steps if you
 like, pick a time, and press **Start**. **Focus on this** in a session's ⋯ starts with that session.
 
-![The start of a focus: the goal with small steps, and the three sessions that get parked](images/focus-start.webp)
+![Focus setup: the goal with small steps and the sessions proposed for parking](images/focus-start.webp)
 
 A focus holds up to three sessions. **Up to 3** beside the question changes that, from one to six, and Pi remembers it.
 
-The other sessions you are busy with get parked. Pi writes a note for each, saying what you wanted and where it stands,
-and you can add a word for yourself. Their agents keep working. The × on a note leaves that session out.
+The setup shows which other sessions would be parked. Only after you press **Start** and parking succeeds does Pi ask each session’s configured model to write a note from a transcript excerpt. Closing the setup without starting sends no requests. You can add a word for yourself. The parked sessions’ agents keep working. The × on a note leaves that session out.
 
 Pi parks the sessions that ask you something, work, have an answer you haven't read, or were used in the last day.
 **Park more** lists the others and why each stayed out. Every note is one small request to that session's model.
@@ -231,6 +230,7 @@ need to be allowed to write in the session.
   such as one whose agent still runs without this plugin.
 - It parks sessions that ask you something, that you haven't read, or that did something in the last day, 12 at most. An
   empty session is left alone.
+- If Start can't park all proposed sessions within the 50-note limit, it keeps the old notes and leaves the setup open. Leave out a proposed session or remove an old note before retrying.
 - The sound needs the page to stay open. Away's alerts reach you when it is closed.
 
 **Side chats**

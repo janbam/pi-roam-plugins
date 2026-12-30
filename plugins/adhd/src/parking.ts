@@ -2,6 +2,7 @@
 import {
 	allow,
 	and,
+	arr,
 	type Context,
 	constant,
 	deny,
@@ -41,12 +42,13 @@ const Note = {
 
 const Rows = adhdPlugin.table("parked", { version: 1, columns: { ...Key, ...Note }, key: ["person", "session"] });
 
+/** Batch writes are internal; the public Parking methods and parked row shape stay unchanged. */
 const ParkingStore = adhdPlugin.local("parking-store", {
 	version: 1,
 	params: {},
 	members: {
 		rows: queries(obj({ session: SessionId, ...Note }), { of: obj({ person: PersonId }) }),
-		park: method(obj({ ...Key, name: str(), at: EpochMs })),
+		park: method(obj({ person: PersonId, sessions: arr(obj({ session: SessionId, name: str() }), { max: 20 }) })),
 		tell: method(obj({ ...Key, wanted: str(), stands: str(), upTo: EpochMs })),
 		say: method(obj({ ...Key, words: str() })),
 		take: method(obj(Key)),
@@ -68,19 +70,30 @@ export function serveParking(host: FacetHost<PiRoamPrincipal>): void {
 
 		return {
 			rows: self.queries(rows, { map: ({ person: _person, ...note }) => note }, { of }),
-			park: async ({ person, session, name, at }, ctx) =>
+			park: async ({ person, sessions }, ctx) =>
 				self.tx(async (tx) => {
-					if ((await tx.get(rows, { person, session })) !== undefined) {
-						tx.update(rows, { person, session }, { name });
+					// Check the whole batch against committed rows before publishing any entry to note writers.
+					const { items } = await tx.page(rows, of({ person }), PARKED_MAX);
+					const existing = new Set(items.map(({ session }) => session));
+					const wanted = new Map(sessions.map(({ session, name }) => [session, name]));
+					const fresh = [...wanted.keys()].filter((session) => !existing.has(session));
 
-						return null;
-					}
-
-					if ((await tx.page(rows, of({ person }), PARKED_MAX)).items.length >= PARKED_MAX) {
+					if (existing.size + fresh.length > PARKED_MAX) {
 						throw invalid("args", `at most ${String(PARKED_MAX)} sessions can be parked`);
 					}
 
-					tx.put(rows, { person, session, name, parkedAt: at, upTo: NO_TIME, words: "" });
+					// Keep the first occurrence's place in the batch and the last name, without replacing existing notes.
+					const now = epochNow();
+					let index = 0;
+
+					for (const [session, name] of wanted) {
+						if (existing.has(session)) {
+							tx.update(rows, { person, session }, { name });
+						} else {
+							tx.put(rows, { person, session, name, parkedAt: epochOf(now + index), upTo: NO_TIME, words: "" });
+							index += 1;
+						}
+					}
 
 					return null;
 				}, ctx),
@@ -113,16 +126,7 @@ export function serveParking(host: FacetHost<PiRoamPrincipal>): void {
 						}))
 						.sort((a, b) => a.parkedAt - b.parkedAt),
 				),
-				park: async ({ sessions }, ctx) => {
-					const now = epochNow();
-
-					// A moment apart, so that they stay in the given order.
-					for (const [index, session] of sessions.entries()) {
-						await store.park({ person, ...session, at: epochOf(now + index) }, ctx);
-					}
-
-					return null;
-				},
+				park: async ({ sessions }, ctx) => store.park({ person, sessions }, ctx),
 				tell: async ({ session, standing, upTo }, ctx) => store.tell({ person, session, ...standing, upTo }, ctx),
 				say: async ({ session, words }, ctx) => store.say({ person, session, words }, ctx),
 				take: async ({ sessions }, ctx) => {

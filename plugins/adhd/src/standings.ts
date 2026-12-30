@@ -29,8 +29,8 @@ export function useNoted(): ReadonlyMap<SessionId, Noted> {
 	return useSyncExternalStore(subscribe, read, read);
 }
 
-/** Has a note written about each of `rows`, unless one tells of its last answer or question already. */
-export function useWriteNotes(rows: readonly SelectionRow[]): void {
+/** Queues notes for already parked sessions that need one, once for each answer or question. */
+function useWriteNotes(rows: readonly SelectionRow[]): void {
 	const host = useHost();
 	const requests = useAsked();
 	const wanted = rows.map((row) => ({ session: idOfRow(row), upTo: momentOf(row, requests) }));
@@ -62,7 +62,7 @@ export function KeepNotes({ fresh = false }: { readonly fresh?: boolean }): null
 
 	const isSeen = useSyncExternalStore(onVisibility, isVisible, isVisible);
 
-	// Every open tab has this, and each would have the same notes written.
+	// Ask only for stored parking, never for a preview. Background tabs don't duplicate the visible tab's notes.
 	useWriteNotes(isSeen ? (rows ?? []).filter((row) => parked.some((each) => isBehind(each, row))) : []);
 
 	useEffect(() => {

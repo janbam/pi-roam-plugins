@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Focus starts model-written parking notes only after Start and a successful parking write.
+- Keep drafts and parked notes safe when moving them or when Start fails. Leaving the Inbox no longer removes a parked note.
+- Keep completed Desk items after they leave the weekly view.
+
 ## [0.4.1]
 
 - A session that never answers no longer leaves the notes at "Writing down where you were…", nor holds up those of the

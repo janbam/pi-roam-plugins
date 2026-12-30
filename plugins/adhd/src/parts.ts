@@ -50,6 +50,11 @@ export function textOf(parts: readonly SendPart[]): string {
 		.trim();
 }
 
+/** Match the editor's draft equality: normalized text by value, chips by identity even when IDs match. */
+export function sameDraft(saved: ComposerValue, live: ComposerValue): boolean {
+	return saved.length === live.length && saved.every((part, index) => part === live[index]);
+}
+
 /** The range of all of `value`: a chip counts as one character. */
 export function allOf(value: Written): { readonly start: number; readonly end: number } {
 	return { start: 0, end: value.reduce((sum, part) => sum + (typeof part === "string" ? part.length : 1), 0) };

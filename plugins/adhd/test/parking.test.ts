@@ -54,6 +54,37 @@ it("keeps the note of a session that is parked again, by its name now", async ()
 	assert.equal(parked.words, "Tell Rui.");
 });
 
+it("refuses an over-capacity batch without publishing a prefix or renaming an existing note", async () => {
+	const names = Array.from({ length: 48 }, (_, index) => {
+		const name = `parked-${String(index)}`;
+
+		return { session: sessionOf(ids.workspace(name)), name };
+	});
+	const existing = [CHECKOUT, ...names];
+
+	for (let index = 0; index < existing.length; index += 20) {
+		await as(ana, async (parking, ctx) => parking.park({ sessions: existing.slice(index, index + 20) }, ctx));
+	}
+
+	await as(ana, async (parking, ctx) => parking.say({ session: CHECKOUT.session, words: "Tell Rui." }, ctx));
+	const before = await list(ana);
+	const extra = { session: sessionOf(ids.workspace("extra")), name: "Extra" };
+
+	await assert.rejects(
+		as(ana, async (parking, ctx) =>
+			parking.park({ sessions: [{ ...CHECKOUT, name: "Renamed" }, BACKUPS, extra] }, ctx),
+		),
+		/at most 50 sessions can be parked/,
+	);
+	assert.deepEqual(await list(ana), before);
+
+	await as(ana, async (parking, ctx) => parking.park({ sessions: [BACKUPS, { ...BACKUPS, name: "Backups" }] }, ctx));
+	const after = await list(ana);
+	assert.equal(after.length, 50);
+	assert.equal(after.find(({ session }) => session === BACKUPS.session)?.name, "Backups");
+	assert.deepEqual(t.errors, []);
+});
+
 it("says nothing of a session that isn't parked", async () => {
 	const { session } = CHECKOUT;
 	await as(ana, async (parking, ctx) => parking.tell({ session, standing: STANDING, upTo: epochNow() }, ctx));

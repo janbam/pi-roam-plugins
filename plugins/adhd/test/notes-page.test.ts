@@ -46,7 +46,36 @@ it("keeps messages for later and offers the first once the agent is done", { ski
 	assert.deepEqual(server.errors, []);
 });
 
-it("stays minimized, and says Not yet once", { skip: BROWSER_SKIP }, async () => {
+it("keeps the original draft and preserves a same-length edit during the save", { skip: BROWSER_SKIP }, async () => {
+	const { browser, server } = await at(DESKTOP);
+	const saved = "First draft";
+	const edited = "Other draft";
+	await browser.type(MAIN_BOX, saved);
+
+	// Hold the real save call so the replacement is made before the original draft is saved.
+	const release = await holdDeskFrames(browser, saved);
+	try {
+		await browser.click("[data-later]");
+		await browser.wait(`window.deskFramesHeld && document.querySelector('[data-later][aria-busy="true"]')`);
+		await browser.evaluate(`(() => {
+			const draft = document.querySelector(${JSON.stringify(MAIN_BOX)});
+			draft.focus();
+			window.getSelection().selectAllChildren(draft);
+		})()`);
+		await browser.call("Input.insertText", { text: edited });
+		assert.equal(await draftText(browser), edited);
+	} finally {
+		await release();
+	}
+
+	await reads(NEXT, saved);
+	await browser.wait(`document.querySelector('[data-later]:not([aria-busy="true"])')`);
+	assert.equal(await draftText(browser), edited);
+	assert.deepEqual(browser.errors, []);
+	assert.deepEqual(server.errors, []);
+});
+
+it("stays minimized, says Not yet once, and edits the note before removing it", { skip: BROWSER_SKIP }, async () => {
 	const { browser, server } = await at(DESKTOP);
 	await later("Write ADRs for the session table.");
 	await browser.click('[aria-label="Minimize"]');
@@ -61,9 +90,19 @@ it("stays minimized, and says Not yet once", { skip: BROWSER_SKIP }, async () =>
 	await press("Not yet", NEXT);
 	await browser.wait(`document.querySelector("${NEXT}").dataset.first === ""`);
 
-	await press("Edit", NEXT);
-	await reads(MAIN_BOX, "Write ADRs for the session table.");
+	await browser.type(MAIN_BOX, "Existing draft");
+	const release = await holdDeskFrames(browser, "");
+	try {
+		await press("Edit", NEXT);
+		await browser.wait(`window.deskFramesHeld && document.querySelector('${NEXT} [aria-busy="true"]')`);
+		assert.equal(await draftText(browser), "Existing draft\nWrite ADRs for the session table.");
+		await reads(NEXT, "Write ADRs for the session table.");
+	} finally {
+		await release();
+	}
+
 	await browser.wait(`document.querySelector("[data-later-strip]") === null`);
+	assert.equal(await draftText(browser), "Existing draft\nWrite ADRs for the session table.");
 	assert.deepEqual(browser.errors, []);
 	assert.deepEqual(server.errors, []);
 });
@@ -158,6 +197,36 @@ it("keeps an answer of a side chat, on a phone", { skip: BROWSER_SKIP }, async (
 	await browser.screenshot(join(SHOTS, "notes-phone.png"));
 	assert.deepEqual(server.errors, []);
 });
+
+/** Gate the real page link at the first matching outgoing frame, preserving frame order on release. */
+async function holdDeskFrames(browser: OpenedPage["browser"], match: string): Promise<() => Promise<void>> {
+	await browser.evaluate(`(() => {
+		const send = WebSocket.prototype.send;
+		const needle = ${JSON.stringify(match)};
+		const held = [];
+		window.deskFramesHeld = false;
+		WebSocket.prototype.send = function (data) {
+			if (this.url.endsWith("/chord") && (window.deskFramesHeld || needle === "" ||
+				(typeof data === "string" ? data : new TextDecoder().decode(data)).includes(needle))) {
+				window.deskFramesHeld = true;
+				held.push([this, data]);
+			} else {
+				send.call(this, data);
+			}
+		};
+		window.releaseDeskFrames = () => {
+			WebSocket.prototype.send = send;
+			for (const [socket, data] of held) send.call(socket, data);
+		};
+	})()`);
+
+	return async () => browser.evaluate<void>("window.releaseDeskFrames()");
+}
+
+/** The current main draft as it appears to the person. */
+async function draftText(browser: OpenedPage["browser"]): Promise<string> {
+	return browser.evaluate<string>(`document.querySelector(${JSON.stringify(MAIN_BOX)}).innerText.trim()`);
+}
 
 async function at(viewport: Viewport): Promise<OpenedPage> {
 	page = await chatting(viewport);

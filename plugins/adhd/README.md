@@ -54,7 +54,7 @@ Desk**, and **Write anything** there sorts the same way.
 - **Remember** is for what has nothing to do in it.
 - **Waiting in sessions** counts the messages and notes you kept in each session and says what Pi does there.
 - **Start a session with it** starts in the place of the session it came from, or in Global.
-- What you finish stays under **Done this week** for seven days.
+- What you finish shows under **Done this week** for seven days. Older items are hidden, not deleted.
 
 ![A todo with small steps](images/steps.webp)
 
@@ -70,8 +70,7 @@ like, pick a time, and press **Start**. **Focus on this** in a session's ⋯ sta
 
 A focus holds up to three sessions. **Up to 3** beside the question changes that, from one to six, and Pi remembers it.
 
-The other sessions you are busy with get parked. Pi writes a note for each, saying what you wanted and where it stands,
-and you can add a word for yourself. Their agents keep working. The × on a note leaves that session out.
+The setup shows which other sessions would be parked. Only after you press **Start** and parking succeeds does Pi ask each session’s configured model to write a note from a transcript excerpt. Closing the setup without starting sends no requests. You can add a word for yourself. The parked sessions’ agents keep working. The × on a note leaves that session out.
 
 Pi parks the sessions that ask you something, work, have an answer you haven't read, or were used in the last day.
 **Park more** lists the others and why each stayed out. Every note is one small request to that session's model.

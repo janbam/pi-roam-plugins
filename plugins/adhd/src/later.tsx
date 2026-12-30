@@ -17,6 +17,7 @@ import { useMainConversation, useSessionAgent } from "@earendil-works/pi-roam/v1
 import { type ComposerButtonProps, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactNode, type RefCallback, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
+import type { Kept } from "../contract.ts";
 import { messages } from "../messages.ts";
 import { adhdPlugin } from "../plugin.ts";
 import { GoalAbove } from "./focus-side.tsx";
@@ -25,7 +26,7 @@ import { Count, NoteMenu, Sticky, useSendNote } from "./note-acts.tsx";
 import styles from "./notes.module.css";
 import { type NotesHere, useNotesHere } from "./notes-here.ts";
 import { NotesPane } from "./pane-spot.ts";
-import { allOf, textOf, toParts, toWritten, type Written } from "./parts.ts";
+import { allOf, sameDraft, textOf, toParts, toWritten, type Written } from "./parts.ts";
 import { type Told, useMissed, WhereWasI } from "./where.tsx";
 
 const adhdWeb = plugin(adhdPlugin.name);
@@ -70,14 +71,14 @@ function Keep(where: { readonly session: SessionId; readonly conversation: Conve
 		const value = actions.getValue() as Written;
 		const parts = toParts(value);
 
-		if (parts === undefined) {
+		if (chat === undefined || parts === undefined) {
 			return;
 		}
 
-		const done = await keeping.run(async (context) => chat?.here.keep("message", parts, context));
+		const done = await keeping.run(async (context) => chat.here.keep("message", parts, context));
 
-		if (done.kind === "done") {
-			actions.insert("", { at: allOf(value) });
+		// Clear only the saved draft; leave intervening input and its caret alone.
+		if (done.kind === "done" && sameDraft(value, actions.getValue()) && actions.insert("", { at: allOf(value) })) {
 			actions.focus({ at: "end" });
 		}
 	};
@@ -159,10 +160,29 @@ function useTopOfDock(): { readonly top: Element | undefined; readonly ref: RefC
 	return { top, ref };
 }
 
-/** Where was I? in place of the notes, with the first message for later one press away. */
-function Missed({ here, told }: MainChat & { readonly told: Told }): ReactNode {
+/** Puts a kept message back into the composer before forgetting the durable copy. */
+function useTakeNote(here: NotesHere) {
 	const actions = Composer.useActions();
 	const taking = useAction();
+
+	return {
+		pending: taking.pending,
+		error: taking.error,
+		run: ({ id, parts }: Kept) => {
+			void taking.run(async (context) => {
+				// Keep the saved copy if the editor refuses or makes no change. Never delete before insertion.
+				if (actions.insert(toWritten(parts), { at: "end", startLine: true })) {
+					actions.focus({ at: "end" });
+					await here.send.remove({ id }, context);
+				}
+			});
+		},
+	};
+}
+
+/** Where was I? in place of the notes, with the first message for later one press away. */
+function Missed({ here, told }: MainChat & { readonly told: Told }): ReactNode {
+	const taking = useTakeNote(here);
 	const [next] = here.later;
 
 	return (
@@ -172,12 +192,9 @@ function Missed({ here, told }: MainChat & { readonly told: Told }): ReactNode {
 					? undefined
 					: {
 							text: textOf(next.parts),
-							take: () =>
-								void taking.run(async (context) => {
-									await here.send.remove({ id: next.id }, context);
-									actions.insert(toWritten(next.parts), { at: "end", startLine: true });
-									actions.focus({ at: "end" });
-								}),
+							take: () => {
+								taking.run(next);
+							},
 						}
 			}
 			told={told}
@@ -188,11 +205,10 @@ function Missed({ here, told }: MainChat & { readonly told: Told }): ReactNode {
 function Strip({ session, conversation, here }: MainChat): ReactNode {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
-	const actions = Composer.useActions();
 	const [minimized, setMinimized] = usePageSlot(Minimized, session);
 	const [putOff, setPutOff] = usePageSlot(PutOff, session);
 	const sending = useSendNote(session, conversation, here);
-	const editing = useAction();
+	const editing = useTakeNote(here);
 	const { later, mine } = here;
 	const [next] = later;
 	const endedAt = useEndOfRun(session, conversation);
@@ -287,13 +303,9 @@ function Strip({ session, conversation, here }: MainChat): ReactNode {
 									<Button
 										density="compact"
 										hierarchy="tertiary"
-										onClick={() =>
-											void editing.run(async (context) => {
-												await here.send.remove({ id: note.id }, context);
-												actions.insert(toWritten(note.parts), { at: "end", startLine: true });
-												actions.focus({ at: "end" });
-											})
-										}
+										onClick={() => {
+											editing.run(note);
+										}}
 										pending={editing.pending}
 									>
 										{t("edit")}

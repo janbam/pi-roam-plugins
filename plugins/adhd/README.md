@@ -66,7 +66,7 @@ Desk**, and **Write anything** there sorts the same way.
 a place, which opens with your goal in the message box. The session on the page is ticked already. Add small steps if you
 like, pick a time, and press **Start**. **Focus on this** in a session's ⋯ starts with that session.
 
-![The start of a focus: the goal with small steps, and the three sessions that get parked](images/focus-start.webp)
+![Focus setup: the goal with small steps and the sessions proposed for parking](images/focus-start.webp)
 
 A focus holds up to three sessions. **Up to 3** beside the question changes that, from one to six, and Pi remembers it.
 
@@ -230,6 +230,7 @@ need to be allowed to write in the session.
   such as one whose agent still runs without this plugin.
 - It parks sessions that ask you something, that you haven't read, or that did something in the last day, 12 at most. An
   empty session is left alone.
+- If Start can't park all proposed sessions within the 50-note limit, it keeps the old notes and leaves the setup open. Leave out a proposed session or remove an old note before retrying.
 - The sound needs the page to stay open. Away's alerts reach you when it is closed.
 
 **Side chats**
